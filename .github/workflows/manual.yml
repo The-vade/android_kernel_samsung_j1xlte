@@ -12,7 +12,7 @@ env:
   HOST: "github.com"
   KSU_ORG: "SukiSU-Ultra"
   KSU_REPO: "SukiSU-Ultra"
-  KSU_BRANCH: "nongki"
+  KSU_BRANCH: "main"
 
 jobs:
   build:
