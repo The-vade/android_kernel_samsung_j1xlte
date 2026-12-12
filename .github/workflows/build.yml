@@ -1,0 +1,31 @@
+name: Build J1xlte Kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex gcc-arm-linux-gnueabi git gnupg gperf libncurses5-dev libssl-dev lzop zip
+
+      - name: Build zImage
+        run: |
+          export ARCH=arm
+          export SUBARCH=arm
+          export CROSS_COMPILE=arm-linux-gnueabi-
+          make exynos3475-j1xlte_defconfig
+          make -j$(nproc)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zImage-clean
+          path: arch/arm/boot/zImage
+
