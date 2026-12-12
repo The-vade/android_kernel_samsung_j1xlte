@@ -184,13 +184,13 @@ jobs:
           git clone --depth=1 "${AK_URL}" AnyKernel3
           cp arch/arm/boot/zImage AnyKernel3/
           
-          # Настраиваем anykernel.sh под Samsung Exynos (j1xlte)
+          # Динамически находим путь к разделу BOOT на устройстве и отключаем проверку модели
           sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=/dev/block/platform/13540000.dwmmc0/by-name/BOOT;|g' AnyKernel3/anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=0;/g' AnyKernel3/anykernel.sh
+          sed -i 's|^block=.*|block=$(find /dev/block -iname "boot" \| head -n 1);|g' AnyKernel3/anykernel.sh
           
           cd AnyKernel3
           zip -r9 ../J1xlte-SukiSU-AnyKernel3.zip * -x .git README.md *placeholder
+
 
       - name: Upload AnyKernel3 ZIP
         uses: actions/upload-artifact@v4
