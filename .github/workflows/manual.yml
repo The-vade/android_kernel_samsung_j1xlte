@@ -6,12 +6,13 @@ on:
 env:
   ARCH: arm
   SUBARCH: arm
-  CROSS_COMPILE: arm-linux-gnueabi-
   PROTO: "https://"
   HOST: "github.com"
   KSU_ORG: "SukiSU-Ultra"
   KSU_REPO: "SukiSU-Ultra"
   KSU_BRANCH: "main"
+  TC_ORG: "LineageOS"
+  TC_REPO: "android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9"
 
 jobs:
   build:
@@ -23,7 +24,12 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex gcc-arm-linux-gnueabi git gnupg gperf libncurses5-dev libssl-dev lzop python3 zip
+          sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf lib32ncurses5-dev lib32z1-dev libncurses5-dev libssl-dev lzop python3 zip
+
+      - name: Download GCC 4.9 Toolchain
+        run: |
+          TC_URL="${PROTO}${HOST}/${TC_ORG}/${TC_REPO}"
+          git clone --depth=1 "${TC_URL}" toolchain
 
       - name: Integrate SukiSU
         run: |
@@ -36,15 +42,18 @@ jobs:
 
       - name: Configure and Make
         run: |
-          DEF=$(ls arch/arm/configs/ | grep -i "j1xlte" | head -n 1)
+          export CROSS_COMPILE=$(pwd)/toolchain/bin/arm-linux-androideabi-
+          DEF=$(ls arch/arm/configs/ | grep -i "j1xlte" | grep -v "ltn" | head -n 1)
+          [ -z "$DEF" ] && DEF=$(ls arch/arm/configs/ | grep -i "j1xlte" | head -n 1)
           echo "Using defconfig: $DEF"
-          make "$DEF"
+          make HOSTCFLAGS="-fcommon" "$DEF"
           ./scripts/config --enable CONFIG_KSU
-          make olddefconfig
-          make -j$(nproc)
+          make HOSTCFLAGS="-fcommon" olddefconfig
+          make HOSTCFLAGS="-fcommon" -j$(nproc)
 
       - name: Upload zImage
         uses: actions/upload-artifact@v4
         with:
           name: zImage-sukisu
           path: arch/arm/boot/zImage
+
