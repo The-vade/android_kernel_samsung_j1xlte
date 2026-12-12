@@ -49,7 +49,12 @@ jobs:
           make HOSTCFLAGS="-fcommon" "$DEF"
           ./scripts/config --enable CONFIG_KSU
           make HOSTCFLAGS="-fcommon" olddefconfig
-          make HOSTCFLAGS="-fcommon" -j$(nproc)
+          if ! make HOSTCFLAGS="-fcommon" -j$(nproc) > build.log 2>&1; then
+            echo "=== BUILD FAILED! EXACT ERROR: ==="
+            grep -C 5 -i "error:" build.log | tail -n 45
+            exit 1
+          fi
+
 
       - name: Upload zImage
         uses: actions/upload-artifact@v4
