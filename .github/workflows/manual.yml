@@ -13,6 +13,8 @@ env:
   KSU_BRANCH: "main"
   TC_ORG: "LineageOS"
   TC_REPO: "android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9"
+  AK_ORG: "osm0sis"
+  AK_REPO: "AnyKernel3"
 
 jobs:
   build:
@@ -40,7 +42,7 @@ jobs:
           grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # Аккуратно убираем -Werror, не ломая -Werror-implicit-function-declaration
+          # Аккуратно убираем -Werror
           find . -name "Makefile*" -exec sed -i 's/-Werror-implicit-function-declaration/-Wno-implicit-function-declaration/g; s/-Werror\b//g' {} +
 
           # Автопатч ручных хуков и path_umount для ядра 3.10
@@ -49,22 +51,16 @@ jobs:
 
           def patch_file(path, check, pattern, replacement):
               if not os.path.exists(path):
-                  print(f"Skip missing {path}")
                   return
               with open(path, 'r', encoding='utf-8', errors='ignore') as f:
                   content = f.read()
               if check in content:
-                  print(f"Already patched {path}")
                   return
               new_content, count = re.subn(pattern, replacement, content, count=1)
               if count > 0:
                   with open(path, 'w', encoding='utf-8') as f:
                       f.write(new_content)
-                  print(f"Successfully patched {path}")
-              else:
-                  print(f"WARNING: Pattern not found in {path}")
 
-          # 1. Backport path_umount в fs/namespace.c
           umount_code = """
           #ifdef CONFIG_KSU
           int path_umount(struct path *path, int flags)
@@ -82,7 +78,6 @@ jobs:
           SYSCALL_DEFINE2(umount"""
           patch_file("fs/namespace.c", "int path_umount(", r"SYSCALL_DEFINE2\(umount", umount_code)
 
-          # 2. Хук в fs/exec.c
           exec_hook = """
           #ifdef CONFIG_KSU
           extern bool ksu_execveat_hook __read_mostly;
@@ -104,7 +99,6 @@ jobs:
           #endif"""
           patch_file("fs/exec.c", "ksu_execveat_hook)", r"static int do_execve_common\(const char \*filename,\s*struct user_arg_ptr argv,\s*struct user_arg_ptr envp\)\s*\{", exec_call)
 
-          # 3. Хук в fs/open.c
           open_hook = """
           #ifdef CONFIG_KSU
           extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);
@@ -119,7 +113,6 @@ jobs:
           #endif"""
           patch_file("fs/open.c", "ksu_handle_faccessat(&dfd", r"SYSCALL_DEFINE3\(faccessat, int, dfd, const char __user \*, filename, int, mode\)\s*\{", open_call)
 
-          # 4. Хук в fs/read_write.c
           rw_hook = """
           #ifdef CONFIG_KSU
           extern bool ksu_vfs_read_hook __read_mostly;
@@ -136,7 +129,6 @@ jobs:
           #endif"""
           patch_file("fs/read_write.c", "ksu_vfs_read_hook)", r"ssize_t vfs_read\(struct file \*file, char __user \*buf, size_t count, loff_t \*pos\)\s*\{", rw_call)
 
-          # 5. Хук в fs/stat.c
           stat_hook = """
           #ifdef CONFIG_KSU
           extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
@@ -152,7 +144,6 @@ jobs:
           #endif"""
           patch_file("fs/stat.c", "ksu_handle_stat(&dfd", r"SYSCALL_DEFINE4\(fstatat64, int, dfd, const char __user \*, filename,\s*struct stat64 __user \*, statbuf, int, flag\)\s*\{", stat_call)
 
-          # 6. Хук клавиш громкости в drivers/input/input.c
           input_hook = """
           #ifdef CONFIG_KSU
           extern bool ksu_input_hook __read_mostly;
@@ -187,8 +178,22 @@ jobs:
             exit 1
           fi
 
-      - name: Upload zImage
+      - name: Package AnyKernel3
+        run: |
+          AK_URL="${PROTO}${HOST}/${AK_ORG}/${AK_REPO}"
+          git clone --depth=1 "${AK_URL}" AnyKernel3
+          cp arch/arm/boot/zImage AnyKernel3/
+          
+          # Настраиваем anykernel.sh под Samsung Exynos (j1xlte)
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=/dev/block/platform/13540000.dwmmc0/by-name/BOOT;|g' AnyKernel3/anykernel.sh
+          sed -i 's/is_slot_device=0;/is_slot_device=0;/g' AnyKernel3/anykernel.sh
+          
+          cd AnyKernel3
+          zip -r9 ../J1xlte-SukiSU-AnyKernel3.zip * -x .git README.md *placeholder
+
+      - name: Upload AnyKernel3 ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: zImage-sukisu
-          path: arch/arm/boot/zImage
+          name: J1xlte-SukiSU-AnyKernel3
+          path: J1xlte-SukiSU-AnyKernel3.zip
