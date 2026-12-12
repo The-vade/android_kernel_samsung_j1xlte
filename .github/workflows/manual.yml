@@ -31,7 +31,7 @@ jobs:
           TC_URL="${PROTO}${HOST}/${TC_ORG}/${TC_REPO}"
           git clone --depth=1 "${TC_URL}" toolchain
 
-      - name: Integrate SukiSU
+      - name: Integrate SukiSU & Patch 3.10 Kernel
         run: |
           REPO_URL="${PROTO}${HOST}/${KSU_ORG}/${KSU_REPO}"
           git clone --depth=1 -b "${KSU_BRANCH}" "${REPO_URL}" KernelSU
@@ -39,6 +39,137 @@ jobs:
           ln -sf "$(pwd)/KernelSU/kernel" drivers/kernelsu
           grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          # Убираем -Werror во всех Makefile
+          find . -name "Makefile*" -exec sed -i 's/-Werror//g' {} +
+
+          # Автопатч ручных хуков и path_umount для ядра 3.10
+          python3 - << 'EOF'
+          import os, re
+
+          def patch_file(path, check, pattern, replacement):
+              if not os.path.exists(path):
+                  print(f"Skip missing {path}")
+                  return
+              with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                  content = f.read()
+              if check in content:
+                  print(f"Already patched {path}")
+                  return
+              new_content, count = re.subn(pattern, replacement, content, count=1)
+              if count > 0:
+                  with open(path, 'w', encoding='utf-8') as f:
+                      f.write(new_content)
+                  print(f"Successfully patched {path}")
+              else:
+                  print(f"WARNING: Pattern not found in {path}")
+
+          # 1. Backport path_umount в fs/namespace.c
+          umount_code = """
+          #ifdef CONFIG_KSU
+          int path_umount(struct path *path, int flags)
+          {
+              struct mount *mnt = real_mount(path->mnt);
+              int ret;
+              ret = can_umount(path, flags);
+              if (!ret)
+                  ret = do_umount(mnt, flags);
+              dput(path->dentry);
+              mntput_no_expire(mnt);
+              return ret;
+          }
+          #endif
+          SYSCALL_DEFINE2(umount"""
+          patch_file("fs/namespace.c", "int path_umount(", r"SYSCALL_DEFINE2\(umount", umount_code)
+
+          # 2. Хук в fs/exec.c
+          exec_hook = """
+          #ifdef CONFIG_KSU
+          extern bool ksu_execveat_hook __read_mostly;
+          extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);
+          extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);
+          #endif
+          static int do_execve_common("""
+          patch_file("fs/exec.c", "ksu_handle_execveat", r"static int do_execve_common\(", exec_hook)
+
+          exec_call = """static int do_execve_common(const char *filename,
+          \t\t\t\tstruct user_arg_ptr argv,
+          \t\t\t\tstruct user_arg_ptr envp)
+          {
+          #ifdef CONFIG_KSU
+          \tif (unlikely(ksu_execveat_hook))
+          \t\tksu_handle_execveat((int *)AT_FDCWD, (struct filename **)&filename, &argv, &envp, 0);
+          \telse
+          \t\tksu_handle_execveat_sucompat((int *)AT_FDCWD, (struct filename **)&filename, &argv, &envp, 0);
+          #endif"""
+          patch_file("fs/exec.c", "ksu_execveat_hook)", r"static int do_execve_common\(const char \*filename,\s*struct user_arg_ptr argv,\s*struct user_arg_ptr envp\)\s*\{", exec_call)
+
+          # 3. Хук в fs/open.c
+          open_hook = """
+          #ifdef CONFIG_KSU
+          extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);
+          #endif
+          SYSCALL_DEFINE3(faccessat"""
+          patch_file("fs/open.c", "ksu_handle_faccessat", r"SYSCALL_DEFINE3\(faccessat", open_hook)
+
+          open_call = """SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+          {
+          #ifdef CONFIG_KSU
+          \tksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+          #endif"""
+          patch_file("fs/open.c", "ksu_handle_faccessat(&dfd", r"SYSCALL_DEFINE3\(faccessat, int, dfd, const char __user \*, filename, int, mode\)\s*\{", open_call)
+
+          # 4. Хук в fs/read_write.c
+          rw_hook = """
+          #ifdef CONFIG_KSU
+          extern bool ksu_vfs_read_hook __read_mostly;
+          extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);
+          #endif
+          ssize_t vfs_read("""
+          patch_file("fs/read_write.c", "ksu_handle_vfs_read", r"ssize_t vfs_read\(", rw_hook)
+
+          rw_call = """ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
+          {
+          #ifdef CONFIG_KSU
+          \tif (unlikely(ksu_vfs_read_hook))
+          \t\tksu_handle_vfs_read(&file, &buf, &count, &pos);
+          #endif"""
+          patch_file("fs/read_write.c", "ksu_vfs_read_hook)", r"ssize_t vfs_read\(struct file \*file, char __user \*buf, size_t count, loff_t \*pos\)\s*\{", rw_call)
+
+          # 5. Хук в fs/stat.c
+          stat_hook = """
+          #ifdef CONFIG_KSU
+          extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+          #endif
+          SYSCALL_DEFINE4(fstatat64"""
+          patch_file("fs/stat.c", "ksu_handle_stat", r"SYSCALL_DEFINE4\(fstatat64", stat_hook)
+
+          stat_call = """SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
+          \t\tstruct stat64 __user *, statbuf, int, flag)
+          {
+          #ifdef CONFIG_KSU
+          \tksu_handle_stat(&dfd, &filename, &flag);
+          #endif"""
+          patch_file("fs/stat.c", "ksu_handle_stat(&dfd", r"SYSCALL_DEFINE4\(fstatat64, int, dfd, const char __user \*, filename,\s*struct stat64 __user \*, statbuf, int, flag\)\s*\{", stat_call)
+
+          # 6. Хук клавиш громкости в drivers/input/input.c
+          input_hook = """
+          #ifdef CONFIG_KSU
+          extern bool ksu_input_hook __read_mostly;
+          extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);
+          #endif
+          void input_event("""
+          patch_file("drivers/input/input.c", "ksu_handle_input_handle_event", r"void input_event\(", input_hook)
+
+          input_call = """void input_event(struct input_dev *dev,
+          \t\t unsigned int type, unsigned int code, int value)
+          {
+          #ifdef CONFIG_KSU
+          \tif (unlikely(ksu_input_hook))
+          \t\tksu_handle_input_handle_event(&type, &code, &value);
+          #endif"""
+          patch_file("drivers/input/input.c", "ksu_input_hook)", r"void input_event\(struct input_dev \*dev,\s*unsigned int type, unsigned int code, int value\)\s*\{", input_call)
+          EOF
 
       - name: Configure and Make
         run: |
@@ -48,17 +179,16 @@ jobs:
           echo "Using defconfig: $DEF"
           make HOSTCFLAGS="-fcommon" "$DEF"
           ./scripts/config --enable CONFIG_KSU
+          ./scripts/config --disable CONFIG_KPROBES
           make HOSTCFLAGS="-fcommon" olddefconfig
-          if ! make HOSTCFLAGS="-fcommon" -j$(nproc) > build.log 2>&1; then
+          if ! make HOSTCFLAGS="-fcommon" KCFLAGS="-Wno-error -std=gnu89" -j$(nproc) > build.log 2>&1; then
             echo "=== BUILD FAILED! EXACT ERROR: ==="
             grep -C 5 -i "error:" build.log | tail -n 45
             exit 1
           fi
-
 
       - name: Upload zImage
         uses: actions/upload-artifact@v4
         with:
           name: zImage-sukisu
           path: arch/arm/boot/zImage
-
