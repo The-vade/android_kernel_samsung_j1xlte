@@ -40,8 +40,8 @@ jobs:
           grep -q "kernelsu" drivers/Makefile || echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
           grep -q "drivers/kernelsu/Kconfig" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # Убираем -Werror во всех Makefile
-          find . -name "Makefile*" -exec sed -i 's/-Werror//g' {} +
+          # Аккуратно убираем -Werror, не ломая -Werror-implicit-function-declaration
+          find . -name "Makefile*" -exec sed -i 's/-Werror-implicit-function-declaration/-Wno-implicit-function-declaration/g; s/-Werror\b//g' {} +
 
           # Автопатч ручных хуков и path_umount для ядра 3.10
           python3 - << 'EOF'
